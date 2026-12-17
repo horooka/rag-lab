@@ -11,6 +11,7 @@
 #include <sqlite3.h>
 
 #include "sqlite-vec.h"
+#include "rag/query.hpp"
 #include "rag/util.hpp"
 
 namespace rag {
@@ -439,9 +440,9 @@ class SqliteStore final : public Store {
                     db_, "INSERT INTO fts_chunks(rowid, text, symbol, path) "
                          "VALUES(?,?,?,?);");
                 stmt.bind(1, chunk_id);
-                stmt.bind(2, chunk.text);
-                stmt.bind(3, chunk.symbol);
-                stmt.bind(4, chunk.path);
+                stmt.bind(2, expand_text_for_fts(chunk.text));
+                stmt.bind(3, expand_text_for_fts(chunk.symbol));
+                stmt.bind(4, expand_text_for_fts(chunk.path));
                 stmt.step();
             }
         }

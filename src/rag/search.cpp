@@ -5,6 +5,8 @@
 #include <cmath>
 #include <unordered_map>
 
+#include "rag/query.hpp"
+#include "rag/retrieval.hpp"
 #include "rag/util.hpp"
 
 namespace rag {
@@ -61,6 +63,11 @@ SearchResult Searcher::search_with_embedding(
     const int candidate_k =
         std::max(options_.candidate_k, options_.k) * (has_filters ? 5 : 1);
 
+    const QueryAnalysis analysis = analyze_query(query);
+    const RetrievalWeights weights = resolve_weights(
+        analysis.kind, options_.auto_weights, options_.dense_weight,
+        options_.bm25_weight);
+
     std::vector<RankedId> dense;
     if (use_dense) {
         const auto start = std::chrono::steady_clock::now();
@@ -72,33 +79,21 @@ SearchResult Searcher::search_with_embedding(
     std::vector<RankedId> bm25;
     if (use_bm25) {
         const auto start = std::chrono::steady_clock::now();
-        bm25 = store_.bm25_search(query, candidate_k, options_.filters);
+        bm25 = store_.bm25_search(analysis.expanded_query, candidate_k,
+                                  options_.filters);
         result.bm25_ms = elapsed_ms(start);
-    }
-
-    double dense_weight = options_.dense_weight;
-    double bm25_weight = options_.bm25_weight;
-    if (options_.auto_weights) {
-        if (looks_like_identifier(query)) {
-            dense_weight = 0.3;
-            bm25_weight = 1.0;
-        } else {
-            dense_weight = 1.0;
-            bm25_weight = 0.02;
-        }
     }
 
     std::vector<std::pair<int64_t, double>> fused;
     if (use_dense && use_bm25) {
-        fused = rrf_fuse(dense, bm25, 60.0, dense_weight, bm25_weight);
+        fused = weighted_rrf(dense, bm25, options_.rrf_k, weights.dense_weight,
+                             weights.bm25_weight);
     } else if (use_dense) {
-        for (size_t i = 0; i < dense.size(); ++i) {
-            fused.emplace_back(dense[i].id, 1.0 / (60.0 + i + 1.0));
-        }
+        fused = weighted_rrf(dense, {}, options_.rrf_k, weights.dense_weight,
+                             0.0);
     } else {
-        for (size_t i = 0; i < bm25.size(); ++i) {
-            fused.emplace_back(bm25[i].id, 1.0 / (60.0 + i + 1.0));
-        }
+        fused = weighted_rrf({}, bm25, options_.rrf_k, 0.0,
+                             weights.bm25_weight);
     }
 
     std::unordered_map<int64_t, int> dense_rank;
@@ -167,62 +162,11 @@ SearchResult Searcher::search_with_embedding(
 std::vector<std::pair<int64_t, double>> Searcher::rrf_fuse(
     const std::vector<RankedId>& dense, const std::vector<RankedId>& bm25,
     double k, double dense_weight, double bm25_weight) {
-    std::unordered_map<int64_t, double> scores;
-    scores.reserve(dense.size() + bm25.size());
-    for (size_t i = 0; i < dense.size(); ++i) {
-        scores[dense[i].id] +=
-            dense_weight / (k + static_cast<double>(i + 1));
-    }
-    for (size_t i = 0; i < bm25.size(); ++i) {
-        scores[bm25[i].id] += bm25_weight / (k + static_cast<double>(i + 1));
-    }
-    std::vector<std::pair<int64_t, double>> fused;
-    fused.reserve(scores.size());
-    for (const auto& [id, score] : scores) {
-        fused.emplace_back(id, score);
-    }
-    std::sort(fused.begin(), fused.end(),
-              [](const auto& a, const auto& b) {
-                  if (a.second != b.second) {
-                      return a.second > b.second;
-                  }
-                  return a.first < b.first;
-              });
-    return fused;
+    return weighted_rrf(dense, bm25, k, dense_weight, bm25_weight);
 }
 
 bool looks_like_identifier(const std::string& query) {
-    std::string text = trim(query);
-    while (!text.empty() &&
-           (text.front() == '"' || text.front() == '`' || text.front() == '\'')) {
-        text.erase(text.begin());
-    }
-    while (!text.empty() &&
-           (text.back() == '"' || text.back() == '`' || text.back() == '\'')) {
-        text.pop_back();
-    }
-    if (text.empty()) {
-        return false;
-    }
-    auto parts = split(text, ' ');
-    for (const auto& part : parts) {
-        if (part.empty()) {
-            continue;
-        }
-        if (part.find('_') != std::string::npos ||
-            part.find("::") != std::string::npos ||
-            part.find('.') != std::string::npos ||
-            part.find("->") != std::string::npos) {
-            return true;
-        }
-        for (size_t i = 1; i < part.size(); ++i) {
-            if (part[i - 1] >= 'a' && part[i - 1] <= 'z' &&
-                part[i] >= 'A' && part[i] <= 'Z') {
-                return true;
-            }
-        }
-    }
-    return text.find(' ') == std::string::npos;
+    return is_lexical_query(classify_query(query));
 }
 
 bool chunk_matches(const Chunk& chunk, const SearchFilters& filters) {

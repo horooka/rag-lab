@@ -373,22 +373,24 @@ are re-embedded.
 ./build/rag watch /path/to/project \
     --db indexes/project.db \
     --model-dir models/bge-small-en-v1.5 \
-    --interval 2
+    --debounce-ms 300
 ```
 
 | option | meaning |
 |---|---|
 | `--db PATH` | index database |
 | `--model-dir DIR` | embedding model directory |
-| `--interval N` | poll interval in seconds (default 2) |
+| `--debounce-ms N` | coalesce events for N milliseconds (default 300) |
 | `--full` | full rebuild before entering the loop |
 | `--no-initial` | skip the initial index pass |
 | `--encoding NAME` | fallback encoding |
 | `--exclude GLOB` | additional exclude pattern |
 | `--threads`, `--batch-size`, `--window-lines`, `--overlap-lines`, `--max-tokens` | indexing tuning |
 
-It uses polling rather than inotify today; it rescans the tree each interval but
-skips unchanged files via `mtime + size + content hash`. Config changes are
+On Linux it uses recursive **inotify** watches, tracks newly created
+directories automatically, and runs the incremental indexer after a short quiet
+period. Atomic editor saves and bursts of events are coalesced; unchanged files
+are still skipped via `mtime + size + content hash`. Config/chunker changes are
 picked up only after restart. Ctrl-C stops cleanly.
 
 ### `rag search <query>`
@@ -405,11 +407,19 @@ picked up only after restart. Ctrl-C stops cleanly.
 | `--after ISO` | only files modified at/after this UTC time |
 | `--before ISO` | only files modified at/before this UTC time |
 | `--dense-weight W`, `--bm25-weight W` | override adaptive RRF weights |
+| `--rrf-k N` | RRF smoothing constant (default 60) |
 | `--no-auto-weights` | use the configured weights verbatim |
 | `--json` | machine-readable output including full chunk text |
 
 Each result reports `path:start-end`, symbol, fused score, and the dense/BM25
 ranks that contributed to it.
+
+Query tuning lives in `src/tune/query/`: queries are classified as natural
+language, identifier, path or stack trace; identifier-like queries are expanded
+with camelCase/snake_case subtokens and use lexical-heavy weights, while natural
+language stays dense-dominant. Indexed FTS text also gets camelCase subtokens,
+so `FillStationsList` and `fill_project_stations` match each other. Indexes built
+before this change need a `--full` reindex for document-side expansion.
 
 ```bash
 ./build/rag search "packet handling" --db indexes/project.db \
