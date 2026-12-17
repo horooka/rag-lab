@@ -147,8 +147,8 @@ FilesystemSource::FilesystemSource(std::filesystem::path root,
       max_file_bytes_(max_file_bytes),
       encodings_(std::move(encodings)) {}
 
-bool FilesystemSource::excluded(const std::string& rel_path,
-                                bool is_dir) const {
+bool FilesystemSource::is_excluded(const std::string& rel_path,
+                                   bool is_dir) const {
     const auto parts = split(rel_path, '/');
     for (const auto& part : parts) {
         if (ignored_dirs().count(part)) {
@@ -225,7 +225,7 @@ std::vector<SourceFile> FilesystemSource::scan() {
         }
 
         if (entry.is_directory(ec)) {
-            if (excluded(rel, true)) {
+            if (is_excluded(rel, true)) {
                 it.disable_recursion_pending();
             }
             continue;
@@ -233,7 +233,7 @@ std::vector<SourceFile> FilesystemSource::scan() {
         if (!entry.is_regular_file(ec)) {
             continue;
         }
-        if (excluded(rel, false)) {
+        if (is_excluded(rel, false)) {
             continue;
         }
 

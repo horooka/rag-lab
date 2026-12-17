@@ -23,6 +23,7 @@
 #include "rag/source.hpp"
 #include "rag/resolve.hpp"
 #include "rag/store.hpp"
+#include "rag/watcher.hpp"
 #include "rag/workspace.hpp"
 #include "rag/util.hpp"
 
@@ -184,7 +185,7 @@ int run_watch(const CommonOptions& common, const std::string& model_dir_opt,
               int threads, int batch_size, int window_lines,
               int overlap_lines, int max_tokens, const std::string& encoding,
               const std::vector<std::string>& excludes, bool full,
-              int interval_seconds, bool no_initial) {
+              int debounce_ms, bool no_initial) {
     Config config = make_config(common, model_dir_opt, threads, batch_size,
                                 window_lines, overlap_lines, max_tokens,
                                 excludes);
@@ -218,6 +219,23 @@ int run_watch(const CommonOptions& common, const std::string& model_dir_opt,
                   << std::flush;
     };
 
+    const std::filesystem::path watch_root = config.root;
+    InotifyWatcher watcher(
+        watch_root,
+        [&source, watch_root](const std::filesystem::path& path,
+                              bool is_dir) {
+            std::error_code error;
+            const std::string rel =
+                path.lexically_relative(watch_root).generic_string();
+            if (rel.empty() || rel == ".") {
+                return true;
+            }
+            if (starts_with(rel, "..")) {
+                return false;
+            }
+            return !source.is_excluded(rel, is_dir);
+        });
+
     if (!no_initial) {
         IndexResult result = indexer.run(full, true);
         print_summary(result);
@@ -226,12 +244,27 @@ int run_watch(const CommonOptions& common, const std::string& model_dir_opt,
     g_watch_stop = 0;
     std::signal(SIGINT, handle_watch_signal);
     std::signal(SIGTERM, handle_watch_signal);
-    std::cout << "watching " << config.root.string() << " every "
-              << interval_seconds << "s (Ctrl-C to stop)\n" << std::flush;
+    std::cout << "watching " << config.root.string()
+              << " via inotify (debounce " << debounce_ms
+              << " ms, Ctrl-C to stop)\n" << std::flush;
 
     while (g_watch_stop == 0) {
-        for (int i = 0; i < interval_seconds * 10 && g_watch_stop == 0; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!watcher.wait(500)) {
+            continue;
+        }
+        // Coalesce editor saves/atomic renames for a short quiet period,
+        // with a hard cap so a continuous writer cannot starve indexing.
+        const auto burst_start = std::chrono::steady_clock::now();
+        while (g_watch_stop == 0) {
+            const auto elapsed = std::chrono::duration_cast<
+                std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - burst_start);
+            if (elapsed.count() >= 2000) {
+                break;
+            }
+            if (!watcher.wait(debounce_ms)) {
+                break;
+            }
         }
         if (g_watch_stop != 0) {
             break;
@@ -326,7 +359,8 @@ SearchResult execute_query(const CommonOptions &common,
 int run_search(const CommonOptions &common, const std::string &workspace_path,
                const std::string &model_dir_opt, const std::string &query,
                const std::string &mode, int k, int candidate_k,
-               double dense_weight, double bm25_weight, bool no_auto_weights,
+               double rrf_k, double dense_weight, double bm25_weight,
+               bool no_auto_weights,
                const std::string &repo, const std::string &lang,
                const std::string &path_prefix, const std::string &source_filter,
                const std::string &after, const std::string &before, int threads,
@@ -335,6 +369,7 @@ int run_search(const CommonOptions &common, const std::string &workspace_path,
     options.mode = mode;
     options.k = k;
     options.candidate_k = candidate_k;
+    options.rrf_k = rrf_k;
     if (dense_weight >= 0.0) {
         options.dense_weight = dense_weight;
         options.auto_weights = false;
@@ -764,7 +799,7 @@ int main(int argc, char **argv) {
     std::string watch_encoding;
     std::vector<std::string> watch_excludes;
     bool watch_full = false;
-    int watch_interval = 2;
+    int watch_debounce_ms = 300;
     bool watch_no_initial = false;
     watch->add_option("path", watch_path, "Project or tree to watch")
         ->required();
@@ -783,9 +818,9 @@ int main(int argc, char **argv) {
                       "Fallback encoding for non-UTF-8 sources");
     watch->add_option("--exclude", watch_excludes,
                       "Additional exclude glob (repeatable)");
-    watch->add_option("--interval", watch_interval,
-                      "Poll interval in seconds")
-        ->check(CLI::Range(1, 3600));
+    watch->add_option("--debounce-ms", watch_debounce_ms,
+                      "Coalesce inotify events for this long")
+        ->check(CLI::Range(10, 5000));
     watch->add_flag("--full", watch_full, "Full rebuild before watching");
     watch->add_flag("--no-initial", watch_no_initial,
                     "Do not index before entering the watch loop");
@@ -799,6 +834,7 @@ int main(int argc, char **argv) {
     std::string mode = "hybrid";
     int k = 10;
     int candidate_k = 50;
+    double rrf_k = 60.0;
     double dense_weight = -1.0;
     double bm25_weight = -1.0;
     bool no_auto_weights = false;
@@ -823,6 +859,8 @@ int main(int argc, char **argv) {
     search->add_option("-k,--top-k", k, "Number of results");
     search->add_option("--candidate-k", candidate_k,
                        "Candidates per retriever");
+    search->add_option("--rrf-k", rrf_k, "RRF smoothing constant (default 60)")
+        ->check(CLI::Range(1.0, 10000.0));
     search->add_option("--dense-weight", dense_weight,
                        "RRF weight for dense retrieval");
     search->add_option("--bm25-weight", bm25_weight,
@@ -933,15 +971,16 @@ int main(int argc, char **argv) {
             return run_watch(options, watch_model, watch_threads, watch_batch,
                              watch_window_lines, watch_overlap_lines,
                              watch_max_tokens, watch_encoding, watch_excludes,
-                             watch_full, watch_interval, watch_no_initial);
+                             watch_full, watch_debounce_ms, watch_no_initial);
         }
         if (*search) {
             CommonOptions options;
             options.root = search_root;
             options.db = search_db;
             return run_search(options, search_workspace, search_model, query,
-                              mode, k, candidate_k, dense_weight, bm25_weight,
-                              no_auto_weights, repo, lang, path_prefix,
+                              mode, k, candidate_k, rrf_k, dense_weight,
+                              bm25_weight, no_auto_weights, repo, lang,
+                              path_prefix,
                               source_filter, after, before, search_threads,
                               search_json);
         }

@@ -10,6 +10,8 @@
 #include "rag/chunker.hpp"
 #include "rag/encoding.hpp"
 #include "rag/eval.hpp"
+#include "rag/query.hpp"
+#include "rag/retrieval.hpp"
 #include "rag/search.hpp"
 #include "rag/source.hpp"
 #include "rag/tokenizer.hpp"
@@ -444,6 +446,62 @@ pub mod helpers {
     expect(module, "Rust module chunk");
 }
 
+void test_query_and_retrieval_tuning() {
+    const auto camel = rag::identifier_subtokens("FillStationsList");
+    expect(camel == std::vector<std::string>({"fill", "stations", "list"}),
+           "camelCase identifier subtokens");
+    const auto snake = rag::identifier_subtokens("fill_project_stations");
+    expect(snake == std::vector<std::string>({"fill", "project", "stations"}),
+           "snake_case identifier subtokens");
+    const auto acronym = rag::identifier_subtokens("getHTTPResponse");
+    expect(acronym == std::vector<std::string>({"get", "http", "response"}),
+           "acronym boundary subtokens");
+
+    const auto identifier = rag::analyze_query("FillStationsList");
+    expect(identifier.kind == rag::QueryKind::Identifier,
+           "camelCase query is identifier-like");
+    expect(identifier.expanded_query.find("fill stations list") !=
+               std::string::npos,
+           "identifier query is expanded with subtokens");
+
+    const auto natural = rag::analyze_query("How does audio playback work?");
+    expect(natural.kind == rag::QueryKind::NaturalLanguage,
+           "natural language query classification");
+    expect(natural.expanded_query == natural.raw,
+           "natural language query is not expanded");
+
+    const auto path = rag::analyze_query("src/app/foo.cpp");
+    expect(path.kind == rag::QueryKind::Path, "path query classification");
+
+    const auto trace = rag::analyze_query(
+        "Traceback (most recent call last):\n  at foo (src/foo.cpp:10)");
+    expect(trace.kind == rag::QueryKind::StackTrace,
+           "stack trace query classification");
+
+    const auto fts = rag::expand_text_for_fts("void FillStationsList();");
+    expect(fts.find("FillStationsList fill stations list") != std::string::npos,
+           "FTS document text gets camelCase subtokens");
+
+    const auto nl_weights = rag::resolve_weights(
+        rag::QueryKind::NaturalLanguage, true, 1.0, 0.1);
+    expect(nl_weights.dense_weight == 1.0 &&
+               nl_weights.bm25_weight == 0.02,
+           "natural-language automatic weights");
+    const auto id_weights = rag::resolve_weights(
+        rag::QueryKind::Identifier, true, 1.0, 0.1);
+    expect(id_weights.dense_weight == 0.3 && id_weights.bm25_weight == 1.0,
+           "identifier automatic weights");
+    const auto manual = rag::resolve_weights(
+        rag::QueryKind::Identifier, false, 0.7, 0.4);
+    expect(manual.dense_weight == 0.7 && manual.bm25_weight == 0.4,
+           "manual weights override auto");
+
+    const auto fused = rag::weighted_rrf({{1, 0.1}, {2, 0.2}},
+                                         {{2, 3.0}, {3, 2.0}}, 60.0, 1.0, 1.0);
+    expect(!fused.empty() && fused.front().first == 2,
+           "weighted RRF ranks agreement first");
+}
+
 void test_rrf() {
     std::vector<rag::RankedId> dense = {{1, 0.1}, {2, 0.2}};
     std::vector<rag::RankedId> bm25 = {{2, 3.0}, {3, 2.0}};
@@ -621,6 +679,7 @@ int main() {
     test_treesitter_language_override();
     test_luau_chunker();
     test_rust_chunker();
+    test_query_and_retrieval_tuning();
     test_rrf();
     test_reference_matching();
     test_coverage();

@@ -183,7 +183,13 @@ add_library(rag_core STATIC
     src/tune/chunkers/chunker_registry.cpp
     src/tune/chunkers/markdown_chunker.cpp
     src/tune/chunkers/tree_sitter_chunker.cpp
-    src/tune/stores/sqlite_store.cpp)
+    src/tune/stores/sqlite_store.cpp
+    src/tune/indexing/inotify_watcher.cpp
+    src/tune/query/classify.cpp
+    src/tune/query/expand.cpp
+    src/tune/query/subtokenize.cpp
+    src/tune/retrieval/fusion.cpp
+    src/tune/retrieval/weighting.cpp)
 
 target_include_directories(rag_core
     PUBLIC include
@@ -301,6 +307,11 @@ if(BUILD_TESTING)
             RAG_MODEL_DIR=${RAG_DEFAULT_MODEL_DIR}
             python3 ${CMAKE_SOURCE_DIR}/tests/ask_smoke.py
                 $<TARGET_FILE:rag_ask> $<TARGET_FILE:rag>
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    add_test(NAME watch_smoke
+        COMMAND ${CMAKE_COMMAND} -E env
+            RAG_MODEL_DIR=${RAG_DEFAULT_MODEL_DIR}
+            ${CMAKE_SOURCE_DIR}/tests/watch_smoke.sh $<TARGET_FILE:rag>
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()
 

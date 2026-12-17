@@ -27,11 +27,14 @@ public:
     std::vector<SourceFile> scan() override;
     std::string read(const SourceFile& file) override;
 
+    // True when a relative path is ignored by the built-in and configured
+    // directory/file exclude rules.
+    bool is_excluded(const std::string& rel_path, bool is_dir) const;
+
     // Exposed for tests.
     static bool looks_binary(const std::string& content);
 
 private:
-    bool excluded(const std::string& rel_path, bool is_dir) const;
     std::string repo_for(const std::filesystem::path& dir) const;
 
     std::filesystem::path root_;

@@ -15,6 +15,7 @@ struct SearchOptions {
     int candidate_k = 50;
     double dense_weight = 1.0;
     double bm25_weight = 0.10;
+    double rrf_k = 60.0;
     bool auto_weights = true;
     SearchFilters filters;
 };
