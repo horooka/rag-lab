@@ -10,7 +10,6 @@ compile_commands.json
 *.db
 *.db-wal
 *.db-shm
-indexes/
 eval/*.local.jsonl
 .cache/
 note.md
