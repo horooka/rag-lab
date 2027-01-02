@@ -13,7 +13,11 @@ class Source {
 public:
     virtual ~Source() = default;
     virtual std::vector<SourceFile> scan() = 0;
+    // Decoded UTF-8 content (kept for callers that do not use extractors).
     virtual std::string read(const SourceFile& file) = 0;
+    // Raw file bytes for format extractors. Sources that only expose decoded
+    // content can keep the default implementation.
+    virtual std::string read_raw(const SourceFile& file) { return read(file); }
 };
 
 class FilesystemSource : public Source {
@@ -26,6 +30,7 @@ public:
 
     std::vector<SourceFile> scan() override;
     std::string read(const SourceFile& file) override;
+    std::string read_raw(const SourceFile& file) override;
 
     // True when a relative path is ignored by the built-in and configured
     // directory/file exclude rules.

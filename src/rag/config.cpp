@@ -21,7 +21,7 @@ std::filesystem::path default_model_dir() {
         return std::filesystem::path(RAG_DEFAULT_MODEL_DIR);
     }
 #endif
-    const char* cache = std::getenv("XDG_CACHE_HOME");
+    const char *cache = std::getenv("XDG_CACHE_HOME");
     std::filesystem::path base =
         cache ? std::filesystem::path(cache)
               : std::filesystem::path(std::getenv("HOME") ? std::getenv("HOME")
@@ -30,9 +30,9 @@ std::filesystem::path default_model_dir() {
     return base / "rag-lab" / "models" / "bge-small-en-v1.5";
 }
 
-}  // namespace
+} // namespace
 
-Config load_config(const std::filesystem::path& root) {
+Config load_config(const std::filesystem::path &root) {
     Config config;
     config.root = std::filesystem::absolute(root);
     config.db_path = config.root / ".rag" / "index.db";
@@ -73,7 +73,7 @@ Config load_config(const std::filesystem::path& root) {
         config.max_file_bytes = json["max_file_bytes"].get<int>();
     }
     if (json.contains("exclude") && json["exclude"].is_array()) {
-        for (const auto& item : json["exclude"]) {
+        for (const auto &item : json["exclude"]) {
             config.exclude_globs.push_back(item.get<std::string>());
         }
     }
@@ -81,7 +81,7 @@ Config load_config(const std::filesystem::path& root) {
         config.default_encoding = json["encoding"].get<std::string>();
     }
     if (json.contains("encodings") && json["encodings"].is_array()) {
-        for (const auto& item : json["encodings"]) {
+        for (const auto &item : json["encodings"]) {
             EncodingRule rule;
             rule.match = item.at("match").get<std::string>();
             rule.encoding = item.at("encoding").get<std::string>();
@@ -92,7 +92,7 @@ Config load_config(const std::filesystem::path& root) {
         }
     }
     if (json.contains("chunkers") && json["chunkers"].is_array()) {
-        for (const auto& item : json["chunkers"]) {
+        for (const auto &item : json["chunkers"]) {
             ChunkerProfile profile;
             profile.match = item.at("match").get<std::string>();
             profile.type = item.value("type", "treesitter");
@@ -106,8 +106,19 @@ Config load_config(const std::filesystem::path& root) {
             config.chunker_profiles.push_back(std::move(profile));
         }
     }
+    if (json.contains("extractors") && json["extractors"].is_array()) {
+        for (const auto &item : json["extractors"]) {
+            ExtractorProfile profile;
+            profile.match = item.at("match").get<std::string>();
+            profile.type = item.value("type", "text");
+            if (profile.match.empty()) {
+                throw std::runtime_error("extractor profile has empty match");
+            }
+            config.extractor_profiles.push_back(std::move(profile));
+        }
+    }
     if (json.contains("chunk") && json["chunk"].is_object()) {
-        const auto& chunk = json["chunk"];
+        const auto &chunk = json["chunk"];
         if (chunk.contains("max_tokens")) {
             config.chunk.max_tokens = chunk["max_tokens"].get<int>();
         }
@@ -124,19 +135,17 @@ Config load_config(const std::filesystem::path& root) {
     return config;
 }
 
-std::filesystem::path resolve_model_dir(const std::filesystem::path& root,
-                                        const std::string& explicit_dir) {
+std::filesystem::path resolve_model_dir(const std::filesystem::path &root,
+                                        const std::string &explicit_dir) {
     std::error_code ec;
     if (!explicit_dir.empty()) {
         return std::filesystem::absolute(explicit_dir);
     }
-    if (const char* env = std::getenv("RAG_MODEL_DIR");
-        env && *env) {
+    if (const char *env = std::getenv("RAG_MODEL_DIR"); env && *env) {
         return std::filesystem::path(env);
     }
-    for (const auto& candidate :
-         {root / "models" / "bge-small-en-v1.5",
-          default_model_dir()}) {
+    for (const auto &candidate :
+         {root / "models" / "bge-small-en-v1.5", default_model_dir()}) {
         if (std::filesystem::exists(candidate / "model.json", ec) ||
             std::filesystem::exists(candidate / "vocab.txt", ec)) {
             return candidate;
@@ -145,4 +154,4 @@ std::filesystem::path resolve_model_dir(const std::filesystem::path& root,
     return default_model_dir();
 }
 
-}  // namespace rag
+} // namespace rag

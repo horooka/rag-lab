@@ -79,8 +79,7 @@ make_chunker_registry(const ChunkOptions &options,
                 language = lang_from_name(profile.language);
                 if (!language.has_value()) {
                     throw std::invalid_argument(
-                        "unknown tree-sitter language: " +
-                        profile.language +
+                        "unknown tree-sitter language: " + profile.language +
                         " (omit 'language' to infer from the extension)");
                 }
                 if (!treesitter_language_available(*language)) {
@@ -103,8 +102,8 @@ make_chunker_registry(const ChunkOptions &options,
 
     if (profiles.empty()) {
         const std::vector<std::string> source_extensions = {
-            "*.c",   "*.h",   "*.cc",  "*.cpp", "*.cxx", "*.hpp",
-            "*.hh",  "*.hxx", "*.inl", "*.ipp", "*.py",  "*.pyi",
+            "*.c",   "*.h",   "*.cc",  "*.cpp", "*.cxx",  "*.hpp",
+            "*.hh",  "*.hxx", "*.inl", "*.ipp", "*.py",   "*.pyi",
             "*.pas", "*.dpr", "*.dpk", "*.lpr", "*.luau", "*.rs"};
         for (const auto &pattern : source_extensions) {
             ChunkerProfile profile;
@@ -112,7 +111,7 @@ make_chunker_registry(const ChunkOptions &options,
             profile.type = "treesitter";
             registry->add(profile.match, make(profile));
         }
-        for (const char *pattern : {"*.md", "*.markdown", "*.rst"}) {
+        for (const char *pattern : {"*.md", "*.markdown", "*.rst", "*.docx"}) {
             ChunkerProfile profile;
             profile.match = pattern;
             profile.type = "markdown";

@@ -9,6 +9,7 @@ hybrid dense + BM25 retrieval, and a small retrieval-evaluation harness.
 
 - Linux, CMake ≥ 3.22, a C++17 compiler (tested with GCC 16)
 - SQLite ≥ 3.35 with FTS5 (`libsqlite3-dev`)
+- `libzip` and `pugixml` development packages (`.docx` extractor)
 - `curl`, `tar`, `iconv` (glibc provides it), `libcurl` headers for `rag-ask`
 - ~60 MB of fetched sources, ONNX Runtime and the model; ~15 GB RAM is plenty
 
@@ -86,8 +87,9 @@ trusted:
 
 Default exclusions cover VCS metadata, build trees, virtualenvs,
 `node_modules`, object files and binaries. Dotfiles are ignored except known
-build/configuration files. Files over 5 MB and files containing NUL bytes are
-skipped.
+build/configuration files. Files over 5 MB are skipped. Binary detection skips
+files containing NUL bytes, except registered container formats such as
+`.docx`, which are decoded by extractors before chunking.
 
 ### `rag watch [path]`
 
@@ -474,16 +476,21 @@ Optional `<root>/.rag/config.json`:
     "overlap_lines": 12,
     "include_header": true
   },
+  "extractors": [
+    {"match": "*.docx", "type": "docx"},
+    {"match": "*", "type": "text"}
+  ],
   "chunkers": [
     {"match": "*.md", "type": "markdown", "max_tokens": 300},
+    {"match": "*.docx", "type": "markdown", "max_tokens": 400},
     {"match": "*.cpp", "type": "treesitter", "max_tokens": 512},
     {"match": "*", "type": "window", "window_lines": 60, "overlap_lines": 12}
   ]
 }
 ```
 
-See **Tuning points** below for chunker, encoding, query, retrieval, model and
-Q&A configuration details.
+See **Tuning points** below for extractor, chunker, encoding, query, retrieval,
+model and Q&A configuration details.
 
 ## Tuning points
 
@@ -510,10 +517,46 @@ Disabled grammars fall back to window chunks. An explicitly configured
 `RAG_TS_LANGUAGES`. CMake caches the option; clear it with
 `cmake -URAG_TS_LANGUAGES -S . -B build` if needed.
 
+### Extractors
+
+Extractors sit between the source and chunkers. `Source` reads raw file bytes;
+the extractor registry converts a format into canonical UTF-8 text (Markdown
+for rich documents); chunkers then split that text into retrieval chunks:
+
+```text
+FilesystemSource -> ExtractorRegistry -> ExtractedDocument -> ChunkerRegistry
+```
+
+The built-in types are:
+
+- `text` — decodes plain text (UTF-8/BOM/UTF-16/configured fallback encodings)
+  and normalizes CRLF line endings. This is the fallback when no rule matches.
+- `docx` — reads OOXML containers (`word/document.xml`, `word/styles.xml`,
+  `docProps/core.xml`) and emits Markdown. Heading styles/outline levels become
+  `#` headings, tables become pipe tables, and list paragraphs become `-`
+  items. ZIP entry count, uncompressed size and text size are capped, and XML
+  nesting depth is limited.
+
+The default configuration extracts `*.docx` with `docx` and sends everything
+else to `text`. `.docx` files are additionally routed to the Markdown chunker
+by default, so chunks get section symbols such as `Deployment > Setup`. Custom
+profiles are evaluated in order against the relative path and file name:
+
+```json
+{
+  "extractors": [
+    {"match": "docs/*.docx", "type": "docx"},
+    {"match": "*.docx", "type": "docx"},
+    {"match": "*", "type": "text"}
+  ]
+}
+```
+
 ### Source encoding
 
-Decoding happens in the `Source` layer, before chunking or embedding. Every
-source returns UTF-8; downstream code never sees cp1251/UTF-16 bytes.
+Encoding normalization happens in the default `text` extractor, before chunking
+or embedding. Every extracted document is UTF-8; downstream code never sees
+cp1251/UTF-16 bytes.
 
 - Valid UTF-8 passes through unchanged.
 - A UTF-8 BOM is stripped.
@@ -554,12 +597,13 @@ built-in types are:
 - `window` — overlapping line windows for scripts, build files and unknown
   formats.
 
-Language override examples:
+Language override and document examples:
 
 ```json
-{"match": "*.lua", "type": "treesitter", "language": "luau", "max_tokens": 400}
-{"match": "*.h",   "type": "treesitter", "language": "c"}
-{"match": "*.inc", "type": "treesitter", "language": "pascal"}
+{"match": "*.lua",  "type": "treesitter", "language": "luau", "max_tokens": 400}
+{"match": "*.h",    "type": "treesitter", "language": "c"}
+{"match": "*.inc",  "type": "treesitter", "language": "pascal"}
+{"match": "*.docx", "type": "markdown", "max_tokens": 400}
 ```
 
 Valid languages are `c`, `cpp`, `python`, `pascal`, `luau` and `rust`; omit `language`
@@ -667,6 +711,7 @@ both virtual tables before the new rows are inserted. WAL mode is enabled.
 src/rag/                core pipeline
   config.cpp, encoding.cpp, source.cpp, indexer.cpp,
   search.cpp, eval.cpp, workspace.cpp, resolve.cpp
+src/tune/extractors/    extractor registry, text, .docx
 src/tune/chunkers/      chunker registry, tree-sitter, Markdown
 src/tune/embedders/     ONNX embedder, tokenizer
 src/tune/stores/        SQLite/sqlite-vec store

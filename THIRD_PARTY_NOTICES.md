@@ -18,8 +18,12 @@ versions are pinned in that script.
 | nlohmann/json | 3.12.0 | MIT | https://github.com/nlohmann/json |
 | ONNX Runtime | 1.31.0 | MIT | https://github.com/microsoft/onnxruntime |
 | bge-small-en-v1.5 | BAAI / Xenova ONNX | MIT | https://huggingface.co/BAAI/bge-small-en-v1.5 |
+| libzip | system package (1.12) | BSD-3-Clause | https://libzip.org/ |
+| pugixml | system package (1.16) | MIT | https://pugixml.org/ |
 
-SQLite is provided by the system and is in the public domain.
+SQLite is provided by the system and is in the public domain. `libzip` and
+`pugixml` are resolved through the system CMake package registry at configure
+time.
 
 Fetching sources at build time does not remove license obligations for
 distributed binaries: keep this file and the upstream license texts with any

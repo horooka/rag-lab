@@ -21,6 +21,21 @@ def load_configuration(path):
         return handle.read()
 EOF
 
+mkdir -p "$TMP/docs"
+python3 - "$TMP/docs/guide.docx" <<'PY'
+import sys, zipfile
+document = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Deployment</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Use docxmarker to configure the station.</w:t></w:r></w:p>
+  </w:body>
+</w:document>'''
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.writestr("word/document.xml", document)
+PY
+
 MODEL_ARGS=()
 if [[ -n "${RAG_MODEL_DIR:-}" ]]; then
     MODEL_ARGS=(--model-dir "$RAG_MODEL_DIR")
@@ -44,6 +59,17 @@ python3 - "$TMP/bm25.json" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
 assert data["results"] == [], "unexpected bm25 match for absent identifier"
+PY
+
+# Extracted .docx content is indexed and chunked as Markdown sections.
+"$RAG" search "docxmarker" --root "$TMP" --db "$TMP/.rag/index.db" \
+    --mode bm25 --json "${MODEL_ARGS[@]}" > "$TMP/docx.json"
+python3 - "$TMP/docx.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+hits = [item for item in data["results"] if item["path"] == "docs/guide.docx"]
+assert hits, data["results"]
+assert any(item.get("symbol") == "Deployment" for item in hits), hits
 PY
 
 # Search should still find the Python function via dense retrieval.

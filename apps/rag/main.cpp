@@ -18,6 +18,7 @@
 #include "rag/config.hpp"
 #include "rag/embedder.hpp"
 #include "rag/eval.hpp"
+#include "rag/extractor.hpp"
 #include "rag/indexer.hpp"
 #include "rag/search.hpp"
 #include "rag/source.hpp"
@@ -33,9 +34,7 @@ using namespace rag;
 
 volatile std::sig_atomic_t g_watch_stop = 0;
 
-void handle_watch_signal(int) {
-    g_watch_stop = 1;
-}
+void handle_watch_signal(int) { g_watch_stop = 1; }
 
 constexpr const char *kVersion = "0.1.0";
 
@@ -146,12 +145,14 @@ int run_index(const CommonOptions &common, const std::string &model_dir_opt,
     FilesystemSource source(config.root, config.exclude_globs,
                             config.include_docs, config.max_file_bytes,
                             encodings);
+    auto extractors =
+        make_extractor_registry(encodings, config.extractor_profiles);
     auto chunker = make_chunker_registry(config.chunk, config.chunker_profiles);
     auto embedder =
         make_onnx_embedder(config.model_dir, config.batch_size, config.threads);
     auto store = open_sqlite_store(config.db_path);
 
-    Indexer indexer(config, source, *chunker, *embedder, *store);
+    Indexer indexer(config, source, *extractors, *chunker, *embedder, *store);
     IndexResult result = indexer.run(full, quiet);
 
     IndexStats stats = store->stats();
@@ -181,19 +182,19 @@ std::string watch_clock() {
     return buffer;
 }
 
-int run_watch(const CommonOptions& common, const std::string& model_dir_opt,
-              int threads, int batch_size, int window_lines,
-              int overlap_lines, int max_tokens, const std::string& encoding,
-              const std::vector<std::string>& excludes, bool full,
+int run_watch(const CommonOptions &common, const std::string &model_dir_opt,
+              int threads, int batch_size, int window_lines, int overlap_lines,
+              int max_tokens, const std::string &encoding,
+              const std::vector<std::string> &excludes, bool full,
               int debounce_ms, bool no_initial) {
-    Config config = make_config(common, model_dir_opt, threads, batch_size,
-                                window_lines, overlap_lines, max_tokens,
-                                excludes);
+    Config config =
+        make_config(common, model_dir_opt, threads, batch_size, window_lines,
+                    overlap_lines, max_tokens, excludes);
     if (!encoding.empty()) {
         config.default_encoding = encoding;
     }
     EncodingRules encodings;
-    for (const auto& rule : config.encoding_rules) {
+    for (const auto &rule : config.encoding_rules) {
         encodings.add(rule.match, rule.encoding);
     }
     encodings.add_defaults();
@@ -202,28 +203,28 @@ int run_watch(const CommonOptions& common, const std::string& model_dir_opt,
     FilesystemSource source(config.root, config.exclude_globs,
                             config.include_docs, config.max_file_bytes,
                             encodings);
-    auto chunker =
-        make_chunker_registry(config.chunk, config.chunker_profiles);
+    auto extractors =
+        make_extractor_registry(encodings, config.extractor_profiles);
+    auto chunker = make_chunker_registry(config.chunk, config.chunker_profiles);
     auto embedder =
         make_onnx_embedder(config.model_dir, config.batch_size, config.threads);
     auto store = open_sqlite_store(config.db_path);
-    Indexer indexer(config, source, *chunker, *embedder, *store);
+    Indexer indexer(config, source, *extractors, *chunker, *embedder, *store);
 
-    auto print_summary = [](const IndexResult& result) {
+    auto print_summary = [](const IndexResult &result) {
         std::cout << "[" << watch_clock() << "] added " << result.added
                   << "  updated " << result.updated << "  unchanged "
                   << result.unchanged << "  removed " << result.removed
                   << "  chunks " << result.chunks_written << "  failed "
-                  << result.failed << "  " << std::fixed
-                  << std::setprecision(2) << result.seconds << "s\n"
+                  << result.failed << "  " << std::fixed << std::setprecision(2)
+                  << result.seconds << "s\n"
                   << std::flush;
     };
 
     const std::filesystem::path watch_root = config.root;
     InotifyWatcher watcher(
         watch_root,
-        [&source, watch_root](const std::filesystem::path& path,
-                              bool is_dir) {
+        [&source, watch_root](const std::filesystem::path &path, bool is_dir) {
             std::error_code error;
             const std::string rel =
                 path.lexically_relative(watch_root).generic_string();
@@ -246,7 +247,8 @@ int run_watch(const CommonOptions& common, const std::string& model_dir_opt,
     std::signal(SIGTERM, handle_watch_signal);
     std::cout << "watching " << config.root.string()
               << " via inotify (debounce " << debounce_ms
-              << " ms, Ctrl-C to stop)\n" << std::flush;
+              << " ms, Ctrl-C to stop)\n"
+              << std::flush;
 
     while (g_watch_stop == 0) {
         if (!watcher.wait(500)) {
@@ -256,9 +258,9 @@ int run_watch(const CommonOptions& common, const std::string& model_dir_opt,
         // with a hard cap so a continuous writer cannot starve indexing.
         const auto burst_start = std::chrono::steady_clock::now();
         while (g_watch_stop == 0) {
-            const auto elapsed = std::chrono::duration_cast<
-                std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - burst_start);
+            const auto elapsed =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - burst_start);
             if (elapsed.count() >= 2000) {
                 break;
             }
@@ -271,11 +273,11 @@ int run_watch(const CommonOptions& common, const std::string& model_dir_opt,
         }
         try {
             IndexResult result = indexer.run(false, true);
-            if (result.added > 0 || result.updated > 0 ||
-                result.removed > 0 || result.failed > 0) {
+            if (result.added > 0 || result.updated > 0 || result.removed > 0 ||
+                result.failed > 0) {
                 print_summary(result);
             }
-        } catch (const std::exception& error) {
+        } catch (const std::exception &error) {
             std::cerr << "watch: " << error.what() << "\n";
         }
     }
@@ -358,9 +360,8 @@ SearchResult execute_query(const CommonOptions &common,
 
 int run_search(const CommonOptions &common, const std::string &workspace_path,
                const std::string &model_dir_opt, const std::string &query,
-               const std::string &mode, int k, int candidate_k,
-               double rrf_k, double dense_weight, double bm25_weight,
-               bool no_auto_weights,
+               const std::string &mode, int k, int candidate_k, double rrf_k,
+               double dense_weight, double bm25_weight, bool no_auto_weights,
                const std::string &repo, const std::string &lang,
                const std::string &path_prefix, const std::string &source_filter,
                const std::string &after, const std::string &before, int threads,
@@ -812,14 +813,14 @@ int main(int argc, char **argv) {
                       "Fallback window size");
     watch->add_option("--overlap-lines", watch_overlap_lines,
                       "Fallback window overlap");
-    watch->add_option("--max-tokens", watch_max_tokens,
-                      "Max tokens per chunk");
+    watch->add_option("--max-tokens", watch_max_tokens, "Max tokens per chunk");
     watch->add_option("--encoding", watch_encoding,
                       "Fallback encoding for non-UTF-8 sources");
     watch->add_option("--exclude", watch_excludes,
                       "Additional exclude glob (repeatable)");
-    watch->add_option("--debounce-ms", watch_debounce_ms,
-                      "Coalesce inotify events for this long")
+    watch
+        ->add_option("--debounce-ms", watch_debounce_ms,
+                     "Coalesce inotify events for this long")
         ->check(CLI::Range(10, 5000));
     watch->add_flag("--full", watch_full, "Full rebuild before watching");
     watch->add_flag("--no-initial", watch_no_initial,
@@ -980,9 +981,8 @@ int main(int argc, char **argv) {
             return run_search(options, search_workspace, search_model, query,
                               mode, k, candidate_k, rrf_k, dense_weight,
                               bm25_weight, no_auto_weights, repo, lang,
-                              path_prefix,
-                              source_filter, after, before, search_threads,
-                              search_json);
+                              path_prefix, source_filter, after, before,
+                              search_threads, search_json);
         }
         if (*resolve) {
             CommonOptions options;

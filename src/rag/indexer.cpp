@@ -10,10 +10,25 @@
 
 namespace rag {
 
-std::string make_embed_text(const std::string& rel_path,
-                            const RawChunk& chunk) {
+namespace {
+
+std::unique_ptr<Extractor> default_extractor_for(const Config &config) {
+    EncodingRules encodings;
+    for (const auto &rule : config.encoding_rules) {
+        encodings.add(rule.match, rule.encoding);
+    }
+    encodings.add_defaults();
+    encodings.set_fallback(config.default_encoding);
+    return make_extractor_registry(encodings, config.extractor_profiles);
+}
+
+} // namespace
+
+std::string make_embed_text(const std::string &rel_path,
+                            const RawChunk &chunk) {
     std::string text;
-    text.reserve(rel_path.size() + chunk.symbol.size() + chunk.text.size() + 32);
+    text.reserve(rel_path.size() + chunk.symbol.size() + chunk.text.size() +
+                 32);
     text += rel_path;
     text += '\n';
     if (!chunk.symbol.empty()) {
@@ -26,12 +41,17 @@ std::string make_embed_text(const std::string& rel_path,
     return text;
 }
 
-Indexer::Indexer(const Config& config, Source& source, Chunker& chunker,
-                 Embedder& embedder, Store& store)
-    : config_(config),
-      source_(source),
-      chunker_(chunker),
-      embedder_(embedder),
+Indexer::Indexer(const Config &config, Source &source, Chunker &chunker,
+                 Embedder &embedder, Store &store)
+    : config_(config), source_(source),
+      owned_extractor_(default_extractor_for(config_)),
+      extractor_(*owned_extractor_), chunker_(chunker), embedder_(embedder),
+      store_(store) {}
+
+Indexer::Indexer(const Config &config, Source &source, Extractor &extractor,
+                 Chunker &chunker, Embedder &embedder, Store &store)
+    : config_(config), source_(source), owned_extractor_(nullptr),
+      extractor_(extractor), chunker_(chunker), embedder_(embedder),
       store_(store) {}
 
 IndexResult Indexer::run(bool full, bool quiet) {
@@ -50,7 +70,7 @@ IndexResult Indexer::run(bool full, bool quiet) {
     seen.reserve(files.size() * 2);
 
     int64_t position = 0;
-    for (const auto& file : files) {
+    for (const auto &file : files) {
         ++position;
         seen.insert(file.rel_path);
 
@@ -62,18 +82,25 @@ IndexResult Indexer::run(bool full, bool quiet) {
                 continue;
             }
 
-            const std::string content = source_.read(file);
-            const std::string hash = hex_u64(fnv1a64(content));
+            const std::string raw_bytes = source_.read_raw(file);
+            const std::string hash = hex_u64(fnv1a64(raw_bytes));
             if (state && state->hash == hash) {
                 store_.touch_file(state->id, file.mtime_ns, file.size);
                 ++result.unchanged;
                 continue;
             }
 
-            auto raw_chunks = chunker_.chunk(file, content);
+            ExtractedDocument document = extractor_.extract(file, raw_bytes);
+            if (!quiet) {
+                for (const auto &warning : document.warnings) {
+                    std::cerr << "warning: " << file.rel_path << ": " << warning
+                              << "\n";
+                }
+            }
+            auto raw_chunks = chunker_.chunk(file, document.text);
             std::vector<std::string> embed_inputs;
             embed_inputs.reserve(raw_chunks.size());
-            for (const auto& chunk : raw_chunks) {
+            for (const auto &chunk : raw_chunks) {
                 embed_inputs.push_back(make_embed_text(file.rel_path, chunk));
             }
 
@@ -91,7 +118,7 @@ IndexResult Indexer::run(bool full, bool quiet) {
                     store_.delete_file_chunks(state->id);
                 }
                 Lang effective_lang = file.lang;
-                for (const auto& raw : raw_chunks) {
+                for (const auto &raw : raw_chunks) {
                     if (raw.lang != Lang::Unknown) {
                         effective_lang = raw.lang;
                         break;
@@ -108,14 +135,13 @@ IndexResult Indexer::run(bool full, bool quiet) {
                 const int64_t file_id = store_.upsert_file(record);
 
                 for (size_t i = 0; i < raw_chunks.size(); ++i) {
-                    const auto& raw = raw_chunks[i];
+                    const auto &raw = raw_chunks[i];
                     Chunk chunk;
                     chunk.file_id = file_id;
                     chunk.path = file.rel_path;
                     chunk.repo = file.repo;
-                    chunk.lang = lang_name(raw.lang == Lang::Unknown
-                                               ? effective_lang
-                                               : raw.lang);
+                    chunk.lang = lang_name(
+                        raw.lang == Lang::Unknown ? effective_lang : raw.lang);
                     chunk.symbol = raw.symbol;
                     chunk.kind = raw.kind;
                     chunk.start_line = raw.start_line;
@@ -142,7 +168,7 @@ IndexResult Indexer::run(bool full, bool quiet) {
                           << file.rel_path << " (" << raw_chunks.size()
                           << " chunks)\n";
             }
-        } catch (const std::exception& error) {
+        } catch (const std::exception &error) {
             ++result.failed;
             std::cerr << "warning: " << file.rel_path << ": " << error.what()
                       << "\n";
@@ -171,15 +197,15 @@ IndexResult Indexer::run(bool full, bool quiet) {
                     std::to_string(config_.chunk.overlap_lines));
     store_.optimize();
 
-    result.seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - started)
-            .count();
+    result.seconds = std::chrono::duration<double>(
+                         std::chrono::steady_clock::now() - started)
+                         .count();
     return result;
 }
 
-std::string Indexer::embed_text(const SourceFile& file,
-                                const RawChunk& chunk) const {
+std::string Indexer::embed_text(const SourceFile &file,
+                                const RawChunk &chunk) const {
     return make_embed_text(file.rel_path, chunk);
 }
 
-}  // namespace rag
+} // namespace rag

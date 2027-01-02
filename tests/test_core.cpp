@@ -10,6 +10,7 @@
 #include "rag/chunker.hpp"
 #include "rag/encoding.hpp"
 #include "rag/eval.hpp"
+#include "rag/extractor.hpp"
 #include "rag/query.hpp"
 #include "rag/retrieval.hpp"
 #include "rag/search.hpp"
@@ -20,6 +21,7 @@
 
 #include <string_view>
 #include <unistd.h>
+#include <zip.h>
 
 namespace {
 
@@ -593,6 +595,167 @@ void test_coverage() {
            "line ownership respects similarity and overlap");
 }
 
+void write_docx_fixture(const std::filesystem::path& path) {
+    int error_code = 0;
+    zip_t* archive = zip_open(path.string().c_str(),
+                              ZIP_CREATE | ZIP_TRUNCATE, &error_code);
+    if (archive == nullptr) {
+        throw std::runtime_error("test: cannot create docx fixture: " +
+                                 std::to_string(error_code));
+    }
+
+    std::vector<std::string> storage;
+    storage.reserve(3);
+    auto add = [&](const char* name, std::string content) {
+        storage.push_back(std::move(content));
+        const std::string& data = storage.back();
+        zip_source_t* source =
+            zip_source_buffer(archive, data.data(), data.size(), 0);
+        if (source == nullptr) {
+            throw std::runtime_error("test: cannot create docx source");
+        }
+        if (zip_file_add(archive, name, source, ZIP_FL_ENC_UTF_8) < 0) {
+            zip_source_free(source);
+            throw std::runtime_error("test: cannot add docx entry");
+        }
+    };
+
+    add("word/document.xml",
+        R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Introduction</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Hello</w:t></w:r><w:r><w:tab/><w:t>world</w:t></w:r></w:p>
+    <w:p><w:pPr><w:numPr/></w:pPr>
+      <w:r><w:t>First item</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>Name</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>Value</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:p><w:pPr><w:pStyle w:val="CustomHeading"/></w:pPr>
+      <w:r><w:t>Details</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Body text</w:t></w:r></w:p>
+  </w:body>
+</w:document>)");
+    add("word/styles.xml",
+        R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="CustomHeading">
+    <w:name w:val="heading 2"/>
+  </w:style>
+</w:styles>)");
+    add("docProps/core.xml",
+        R"(<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:title>Station Guide</dc:title>
+</cp:coreProperties>)");
+    if (zip_close(archive) != 0) {
+        throw std::runtime_error(std::string("test: cannot finish docx: ") +
+                                 zip_strerror(archive));
+    }
+}
+
+void test_extractors() {
+    rag::EncodingRules rules;
+    rules.add("*.pas", "cp1251");
+    rules.set_fallback("auto");
+
+    rag::TextExtractor text(rules);
+    rag::SourceFile pas_file;
+    pas_file.rel_path = "unit.pas";
+    const std::string cp1251("\xCF\xF0\xE8\xE2\xE5\xF2", 6);
+    const std::string expected(
+        "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82", 12);
+    auto text_doc = text.extract(pas_file, cp1251 + "\r\nline");
+    expect(text_doc.extractor == "text", "text extractor type is reported");
+    expect(text_doc.text == expected + "\nline",
+           "text extractor decodes and normalizes CRLF");
+
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() /
+        ("rag_extractor_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    const std::filesystem::path docx_path = directory / "guide.docx";
+    write_docx_fixture(docx_path);
+    const std::string docx_bytes = rag::read_file(docx_path);
+
+    rag::SourceFile docx_file;
+    docx_file.rel_path = "guide.docx";
+    docx_file.lang = rag::Lang::Text;
+
+    rag::DocxExtractor docx;
+    auto document = docx.extract(docx_file, docx_bytes);
+    expect(document.extractor == "docx", "docx extractor type is reported");
+    expect(document.title == "Station Guide", "docx core title extracted");
+    expect(document.text.find("# Introduction") != std::string::npos,
+           "docx heading style becomes Markdown heading");
+    expect(document.text.find("Hello\tworld") != std::string::npos,
+           "docx runs and tabs preserved");
+    expect(document.text.find("- First item") != std::string::npos,
+           "docx numbered paragraph becomes list item");
+    expect(document.text.find("| Name | Value |") != std::string::npos,
+           "docx table header extracted");
+    expect(document.text.find("| --- | --- |") != std::string::npos,
+           "docx table separator emitted");
+    expect(document.text.find("| A | 1 |") != std::string::npos,
+           "docx table row extracted");
+    expect(document.text.find("## Details") != std::string::npos,
+           "docx styles.xml heading mapping applied");
+    expect(document.text.find("Body text") != std::string::npos,
+           "docx body paragraph extracted");
+    expect(!document.blocks.empty() &&
+               document.blocks.front().kind == "heading" &&
+               document.blocks.front().level == 1 &&
+               document.blocks.front().anchor == "Introduction",
+           "docx structure blocks include heading anchor");
+    bool saw_table_block = false;
+    for (const auto& block : document.blocks) {
+        if (block.kind == "table") {
+            saw_table_block = true;
+        }
+    }
+    expect(saw_table_block, "docx structure blocks include table");
+
+    auto registry = rag::make_extractor_registry(rules, {});
+    auto registry_doc = registry->extract(docx_file, docx_bytes);
+    expect(registry_doc.extractor == "docx",
+           "default extractor registry matches .docx");
+    rag::SourceFile txt_file;
+    txt_file.rel_path = "notes.txt";
+    auto registry_text = registry->extract(txt_file, "one\r\ntwo");
+    expect(registry_text.text == "one\ntwo",
+           "default extractor registry falls back to text");
+
+    rag::ExtractorProfile bad;
+    bad.match = "*.bin";
+    bad.type = "unknown";
+    bool threw = false;
+    try {
+        rag::make_extractor_registry(rules, {bad});
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    expect(threw, "unknown extractor type is rejected");
+
+    bool invalid_docx = false;
+    try {
+        docx.extract(docx_file, "not a zip");
+    } catch (const std::exception&) {
+        invalid_docx = true;
+    }
+    expect(invalid_docx, "invalid docx input is rejected");
+
+    std::filesystem::remove_all(directory);
+}
+
 void test_encoding() {
     expect(rag::is_valid_utf8("hello"), "ASCII is valid UTF-8");
     expect(rag::is_valid_utf8("\xC3\xA9"), "accented UTF-8 is valid");
@@ -683,6 +846,7 @@ int main() {
     test_rrf();
     test_reference_matching();
     test_coverage();
+    test_extractors();
     test_encoding();
     test_iso_time();
     test_wildcard();

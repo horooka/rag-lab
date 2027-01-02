@@ -16,6 +16,8 @@ find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
 find_package(Iconv REQUIRED)
 find_package(CURL REQUIRED)
+find_package(libzip CONFIG REQUIRED)
+find_package(pugixml CONFIG REQUIRED)
 
 if(TARGET SQLite3::SQLite3)
     set(RAG_SQLITE_TARGET SQLite3::SQLite3)
@@ -183,6 +185,8 @@ add_library(rag_core STATIC
     src/tune/chunkers/chunker_registry.cpp
     src/tune/chunkers/markdown_chunker.cpp
     src/tune/chunkers/tree_sitter_chunker.cpp
+    src/tune/extractors/docx_extractor.cpp
+    src/tune/extractors/extractor_registry.cpp
     src/tune/stores/sqlite_store.cpp
     src/tune/indexing/inotify_watcher.cpp
     src/tune/query/classify.cpp
@@ -213,7 +217,9 @@ target_link_libraries(rag_core
             ${RAG_TS_TARGETS}
             sqlite_vec
             Threads::Threads
-            Iconv::Iconv)
+            Iconv::Iconv
+            libzip::zip
+            pugixml::pugixml)
 
 set_target_properties(rag_core PROPERTIES
     BUILD_RPATH "${RAG_ORT_DIR}/lib"
@@ -287,7 +293,8 @@ include(CTest)
 if(BUILD_TESTING)
     add_executable(rag_tests tests/test_core.cpp)
     target_include_directories(rag_tests PRIVATE third_party/nlohmann)
-    target_link_libraries(rag_tests PRIVATE rag_core coverage_core)
+    target_link_libraries(rag_tests PRIVATE rag_core coverage_core
+        libzip::zip pugixml::pugixml)
     add_test(NAME rag_tests COMMAND rag_tests)
     set_tests_properties(rag_tests PROPERTIES
         ENVIRONMENT "RAG_MODEL_DIR=${RAG_DEFAULT_MODEL_DIR}")
